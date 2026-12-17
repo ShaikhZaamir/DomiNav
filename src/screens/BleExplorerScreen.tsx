@@ -69,6 +69,8 @@ export default function App() {
     const characteristicSubscriptionsRef = useRef<Record<string, Subscription>>({});
     const [characteristicValues, setCharacteristicValues] = useState<Record<string, CharacteristicValue>>({});
     const isMountedRef = useRef(true);
+    const gattOperationQueueRef = useRef<Promise<void>>(Promise.resolve());
+    const activeReadKeysRef = useRef<Set<string>>(new Set());
 
     const log = (level: LogLevel, message: string) => {
         const time = new Date().toISOString();
@@ -335,9 +337,22 @@ export default function App() {
             return;
         }
 
+        const key = characteristicKey(serviceUUID, characteristicUUID);
+        if (activeReadKeysRef.current.has(key)) {
+            log("WARN", `Read skipped: ${characteristicUUID} already has a read in progress`);
+            return;
+        }
+        activeReadKeysRef.current.add(key);
+
         try {
-            log("INFO", `Reading characteristic ${characteristicUUID}`);
-            const result = await device.readCharacteristicForService(serviceUUID, characteristicUUID);
+            log("INFO", `Queueing read for characteristic ${characteristicUUID}`);
+            const readOperation = gattOperationQueueRef.current.then(async () => {
+                if (connectedDeviceRef.current?.id !== device.id) throw new Error("Device disconnected before queued read");
+                log("INFO", `Reading characteristic ${characteristicUUID}`);
+                return withTimeout(device.readCharacteristicForService(serviceUUID, characteristicUUID), 10000, `Read ${characteristicUUID}`);
+            });
+            gattOperationQueueRef.current = readOperation.then(() => undefined, () => undefined);
+            const result = await readOperation;
             if (!result.value) {
                 log("WARN", `Characteristic ${characteristicUUID} returned no value`);
                 return;
@@ -357,6 +372,8 @@ export default function App() {
         } catch (error: any) {
             log("ERROR", `Characteristic read failed: ${error?.message ?? String(error)}`);
             if (error?.errorCode !== undefined) log("ERROR", `BLE error code: ${error.errorCode}`);
+        } finally {
+            activeReadKeysRef.current.delete(key);
         }
     };
 
